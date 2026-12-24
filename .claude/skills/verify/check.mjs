@@ -101,6 +101,30 @@ else {
       await page.locator('#toast', { hasText: 'Cota do Gemini' }).waitFor();
       geminiFora = false;
     });
+    await passo('dados hostis no banco aparecem como texto, em todas as telas', async () => {
+      const x = `"><img src=x onerror="window.invadido=1">'`, cat = { produto: x, natureza: x, motivo: x };
+      const dados = {
+        ov: { 1: { status: x, val: cat, ai: { ...cat, conf: x, just: x, evid: [x], alt: x, modelo: x, t: x }, hist: [{ t: x, a: x }] } },
+        log: [{ id: x, t: x, a: x }], cfg: { th: x, ap: x },
+        extra: [{ id: 151, texto: x, data: '2026-11-01' + x, canal: x, uf: x, origem: x, tipo_origem: x, municipio: x, dificuldade: x, sug: cat, conf: x, just: x }],
+      };
+      // Entrega direto à página, sem a limpeza do servidor, para testar só a tela.
+      await page.route('**/api/estado', r => r.fulfill({ json: { dados, atualizado_em: null } }));
+      await page.reload();
+      const botoes = page.locator('#nav button');
+      for (let i = 0; i < await botoes.count(); i++) await botoes.nth(i).click();
+      await menu('Classificação Inteligente');
+      await page.locator('.tabs button', { hasText: 'Todas' }).click();
+      for (const id of ['M-001', 'M-151']) await page.locator('.qi', { hasText: id }).click();
+      await page.locator('[data-a="hist"]').click();
+      await page.locator('.dr [data-a="cd"]').click();
+      await menu('Manifestações');
+      await page.locator('tr.cl[data-v="1"]').click();
+      await page.locator('.dr').waitFor();
+      assert.equal(await page.locator('img[src="x"]').count(), 0, 'HTML do banco virou elemento');
+      assert.equal(await page.evaluate(() => window.invadido), undefined, 'script do banco executou');
+      await page.unroute('**/api/estado');
+    });
     await passo('celular (390 px) sem rolagem lateral', async () => {
       await page.setViewportSize({ width: 390, height: 844 });
       await page.reload();

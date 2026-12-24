@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { sanitize, database } from '../api/estado.js';
 
 const ENV = { SUPABASE_URL: 'https://abc.supabase.co/', SUPABASE_SECRET_KEY: 'sb_secret_x' };
@@ -13,6 +14,29 @@ test('aceita o formato da demonstração e limita os parâmetros', () => {
 test('recusa formato inválido', () => {
   assert.throws(() => sanitize(null), /Formato/);
   assert.throws(() => sanitize({ ov: [], log: [] }), /Formato/);
+});
+
+test('descarta HTML e valores fora das listas, e mantém os válidos', () => {
+  const x = '<img src=x onerror=alert(1)>', cat = { produto: 'Auto', natureza: 'Sinistro', motivo: 'Indenização divergente' };
+  const nova = { id: 151, texto: 'Caso fictício', data: '2026-11-15', canal: 'Bacen', uf: 'RJ', sug: cat, conf: 80, amb: false, just: 'ok' };
+  const d = sanitize({
+    ov: { 1: { status: x, val: { ...cat, produto: x }, extra: x }, 2: { status: 'Validada', val: cat, ai: { ...cat, conf: 88, evid: ['batida'] } }, [x]: {} },
+    log: [{ id: x, t: 't', a: 'a' }],
+    extra: [nova, { ...nova, uf: x }, { ...nova, data: x }, { ...nova, id: 1 }, null],
+  });
+  assert.deepEqual(d.ov[1], {});
+  assert.deepEqual(d.ov[2].val, cat);
+  assert.equal(d.ov[2].ai.conf, 88);
+  assert.equal(d.extra.length, 1);
+  assert.equal(d.extra[0].texto, 'Caso fictício');
+  assert.ok(!JSON.stringify(d).includes('<img'));
+});
+
+test('a base do painel usa os mesmos canais e categorias do servidor', async () => {
+  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  const { R } = JSON.parse(html.match(/^const DB=(\{"R":\[.*?\]),"M":/m)[1] + '}');
+  const extra = R.map(r => ({ ...r, id: r.id + 150 }));
+  assert.equal(sanitize({ extra }).extra.length, R.length);
 });
 
 test('corta histórico muito longo', () => {
