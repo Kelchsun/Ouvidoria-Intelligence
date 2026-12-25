@@ -2,6 +2,8 @@
 // A IA apenas SUGERE; toda sugestão passa pela fila de revisão humana no painel.
 // A chave fica no servidor (variável GEMINI_API_KEY na Vercel) e nunca vai para o navegador.
 
+import { send, fail, origemOk, limite } from './_http.js';
+
 export const PRODUTOS = ['Auto', 'Vida', 'Capitalização', 'RE', 'Previdência'];
 export const NATUREZAS = ['Sinistro', 'Comercialização', 'Pagamento', 'Apólice', 'Aplicativo'];
 export const MOTIVOS = [
@@ -53,9 +55,9 @@ export const SCHEMA = {
 export function redact(text) {
   let n = 0;
   const sub = re => { text = text.replace(re, () => { n++; return '[dado removido]'; }); };
-  sub(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g);
+  sub(/\b\d{3}[.\s]?\d{3}[.\s]?\d{3}[-\s]?\d{2}\b/g);
   sub(/[\w.+-]+@[\w-]+\.[\w.-]+/g);
-  sub(/(?:\+?55\s?)?\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}\b/g);
+  sub(/(?:\+?55\s?)?\(?\d{2}\)?[-\s]?(?:9\s?)?\d{4}[-\s]?\d{4}\b|\b9\s?\d{4}[-\s]?\d{4}\b/g);
   return { text, removed: n };
 }
 
@@ -82,27 +84,13 @@ export function validate(out, source) {
   };
 }
 
-// Limite simples por IP (melhor esforço; a instância pode reiniciar).
-const hits = new Map();
-function limited(ip) {
-  const now = Date.now(), win = hits.get(ip)?.filter(t => now - t < 60_000) || [];
-  win.push(now); hits.set(ip, win);
-  if (hits.size > 5000) hits.clear();
-  return win.length > 20;
-}
-
-const send = (res, status, body) => {
-  res.statusCode = status;
-  res.setHeader('content-type', 'application/json; charset=utf-8');
-  res.setHeader('cache-control', 'no-store');
-  res.end(JSON.stringify(body));
-};
+const limited = limite(20);
 
 export async function classify({ texto, env = process.env, fetcher = fetch }) {
   const key = env.GEMINI_API_KEY;
-  if (!key) { const e = new Error('Configure a variável GEMINI_API_KEY no projeto da Vercel para ativar o Gemini.'); e.status = 503; throw e; }
+  if (!key) throw fail('Configure a variável GEMINI_API_KEY no projeto da Vercel para ativar o Gemini.', 503);
   const model = env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
-  if (!/^[a-zA-Z0-9.-]{1,100}$/.test(model)) { const e = new Error('GEMINI_MODEL inválido.'); e.status = 503; throw e; }
+  if (!/^[a-zA-Z0-9.-]{1,100}$/.test(model)) throw fail('GEMINI_MODEL inválido.', 503);
   const { text, removed } = redact(texto);
   const t0 = Date.now();
   let r;
@@ -117,29 +105,27 @@ export async function classify({ texto, env = process.env, fetcher = fetch }) {
       }),
       signal: AbortSignal.timeout(25_000),
     });
-  } catch { const e = new Error('O Gemini demorou para responder. Tente novamente.'); e.status = 504; throw e; }
+  } catch { throw fail('O Gemini demorou para responder. Tente novamente.', 504); }
   if (!r.ok) {
     const msg = r.status === 429 ? 'Cota do Gemini esgotada no momento. Tente mais tarde.'
       : [400, 401, 403].includes(r.status) ? 'Confira a chave GEMINI_API_KEY e o acesso à API Gemini.'
       : r.status === 404 ? 'Modelo Gemini indisponível. Confira GEMINI_MODEL.'
       : 'O Gemini está indisponível no momento.';
-    const e = new Error(msg); e.status = 502; throw e;
+    throw fail(msg, 502);
   }
   const data = await r.json().catch(() => null);
   const part = data?.candidates?.[0]?.content?.parts?.find(p => typeof p.text === 'string' && !p.thought);
   let parsed;
-  try { parsed = JSON.parse(part?.text || ''); } catch { const e = new Error('O Gemini devolveu uma resposta fora do formato. Tente novamente.'); e.status = 502; throw e; }
+  try { parsed = JSON.parse(part?.text || ''); } catch { throw fail('O Gemini devolveu uma resposta fora do formato. Tente novamente.', 502); }
   let out;
-  try { out = validate(parsed, text); } catch { const e = new Error('A resposta do Gemini não passou na validação. Tente novamente.'); e.status = 502; throw e; }
-  return { ...out, modelo: model, ms: Date.now() - t0, removidos: removed };
+  try { out = validate(parsed, text); } catch { throw fail('A resposta do Gemini não passou na validação. Tente novamente.', 502); }
+  return { ...out, texto: text, modelo: model, ms: Date.now() - t0, removidos: removed };
 }
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return send(res, 405, { message: 'Use POST.' });
-  const origin = req.headers.origin;
-  if (origin && new URL(origin).host !== req.headers.host) return send(res, 403, { message: 'Origem não permitida.' });
-  const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'local';
-  if (limited(ip)) return send(res, 429, { message: 'Muitas classificações seguidas. Aguarde um minuto.' });
+  if (!origemOk(req)) return send(res, 403, { message: 'Origem não permitida.' });
+  if (limited(req)) return send(res, 429, { message: 'Muitas classificações seguidas. Aguarde um minuto.' });
   const texto = typeof req.body?.texto === 'string' ? req.body.texto.trim() : '';
   if (texto.length < MIN || texto.length > MAX) return send(res, 422, { message: `O texto precisa ter entre ${MIN} e ${MAX} caracteres.` });
   try {

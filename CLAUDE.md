@@ -13,7 +13,7 @@ Antes de mudar, leia o que se aplica: `docs/PRODUCT.md`, `docs/DESIGN.md`, `docs
 
 - `api/agente` também atende um portfólio publicado em outro projeto. Não remova nem mude o contrato sem avisar.
 - O banco é o mesmo da SEMAD 2027. Se `/api/estado` der 503, confira primeiro se o projeto do Supabase está pausado. Não mexa no código nem religue sem OK.
-- `redact` (servidor) e `redactL` (navegador) precisam mudar juntos.
+- CPF, e-mail e telefone saem só no servidor (`redact`), antes do Gemini e antes de gravar. Função nova que recebe texto livre passa por ela.
 - Todo valor vindo do banco, do visitante ou do Gemini passa por `esc` antes de virar HTML.
 - O estado da demonstração é um só para todos os visitantes: não teste gravação no site publicado.
 

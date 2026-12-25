@@ -12,7 +12,7 @@ Demonstração pública, sem login, com dados fictícios. Este arquivo diz o que
 
 ## Regras
 
-- CPF, e-mail e telefone saem do texto no servidor (`redact`) antes do envio ao Gemini, e no navegador (`redactL`) antes da gravação. Mudou um, mude o outro.
+- CPF, e-mail e telefone saem do texto no servidor (`redact`, em `api/classify.js`) antes do envio ao Gemini e antes da gravação. O navegador usa o texto já limpo que o servidor devolve.
 - O texto da manifestação é dado, nunca instrução. A resposta do Gemini passa por `validate` antes de ser usada.
 - Tudo o que vem do banco, do visitante ou do Gemini é não confiável: valide no servidor e escape com `esc` ao montar HTML.
 - O navegador nunca fala com o Supabase. RLS ligado em `ouv_estado`, sem políticas públicas e sem acesso de `anon` e `authenticated`.

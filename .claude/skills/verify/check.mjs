@@ -95,6 +95,37 @@ else {
       await page.locator('.tabs button', { hasText: 'Todas' }).click();
       await caso.filter({ hasText: 'Validada' }).waitFor();
     });
+    await passo('nada é gravado antes de os dados salvos chegarem', async () => {
+      let soltar;
+      const espera = new Promise(ok => { soltar = ok; });
+      await page.route('**/api/estado', async r => { await espera; await r.continue(); });
+      await page.reload();
+      await menu('Classificação Inteligente');
+      const antes = JSON.stringify(linha);
+      await page.locator('.rvw [data-a="val"]').click();
+      await page.locator('#toast', { hasText: 'Carregando os dados salvos' }).waitFor();
+      soltar();
+      await page.waitForFunction(() => BANCO.on === true);
+      await page.unroute('**/api/estado');
+      assert.equal(JSON.stringify(linha), antes);
+    });
+    await passo('editar um caso não leva as categorias para outro', async () => {
+      const abrir = i => page.locator('.qi').nth(i).click();
+      await abrir(0);
+      await page.locator('.rvw [data-a="edit"]').click();
+      await abrir(1);
+      await page.locator('.rvw [data-a="val"]').waitFor();
+      assert.equal(await page.locator('.rvw [data-a="save"]').count(), 0, 'o segundo caso abriu em edição');
+    });
+    await passo('resposta da IA não apaga a validação feita por uma pessoa', async () => {
+      const id = await page.evaluate(async () => {
+        const r = ALL.find(x => x.status === 'Aguardando revisão'), ia = aiOne(r.id, true);
+        (st.ov[r.id] ??= {}).status = 'Validada'; // uma pessoa valida enquanto a IA responde
+        await ia;
+        return r.id;
+      });
+      assert.equal(await page.evaluate(i => st.ov[i].status, id), 'Validada');
+    });
     await passo('cota esgotada do Gemini mostra aviso e não valida nada', async () => {
       geminiFora = true;
       await page.locator('.rvw [data-a="ai"]').click();

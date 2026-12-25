@@ -1,7 +1,8 @@
 // Persistência da demonstração no Supabase (Postgres).
 // O navegador nunca fala com o banco: só esta função, com a chave secreta guardada na Vercel.
 // Guarda validações, edições, histórico, parâmetros e manifestações novas numa linha da tabela ouv_estado.
-import { PRODUTOS, NATUREZAS, MOTIVOS } from './classify.js';
+import { PRODUTOS, NATUREZAS, MOTIVOS, redact } from './classify.js';
+import { send, fail, origemOk, limite } from './_http.js';
 
 const ID = 'demo';
 const MAX_BYTES = 900_000;
@@ -11,22 +12,7 @@ const BASE = 150; // ids da base fixa, que fica no index.html
 const STATUS = ['Aguardando revisão', 'Classificada', 'Validada', 'Em análise'];
 const CANAIS = ['Proconsumidor', 'Canais Internos', 'Bacen', 'Consumidor.gov'];
 
-const hits = new Map();
-function limited(ip) {
-  const now = Date.now(), win = hits.get(ip)?.filter(t => now - t < 60_000) || [];
-  win.push(now); hits.set(ip, win);
-  if (hits.size > 5000) hits.clear();
-  return win.length > 90;
-}
-
-const send = (res, status, body) => {
-  res.statusCode = status;
-  res.setHeader('content-type', 'application/json; charset=utf-8');
-  res.setHeader('cache-control', 'no-store');
-  res.end(JSON.stringify(body));
-};
-
-const fail = (message, status) => Object.assign(new Error(message), { status });
+const leituras = limite(90), gravacoes = limite(90);
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 const num = (v, d) => (Number.isFinite(+v) ? Math.max(0, Math.min(100, Math.round(+v))) : d);
@@ -47,8 +33,8 @@ function ajuste(o) {
 
 function novaManifestacao(r) {
   const sug = categorias(isObj(r) && r.sug);
-  if (!sug || !(inteiro(r.id) > BASE) || !/^\d{4}-\d{2}-\d{2}$/.test(r.data) || !CANAIS.includes(r.canal) || !/^[A-Z]{2}$/.test(r.uf)) return [];
-  return [{ id: r.id, texto: str(r.texto, 1600), data: r.data, canal: r.canal, uf: r.uf, origem: 'Não informada', tipo_origem: 'Não informada', municipio: 'Não informado', dificuldade: 'Não informada', sug, conf: num(r.conf, 0), amb: !!r.amb, just: str(r.just, 600), nova: true }];
+  if (!sug || !(inteiro(r.id) > BASE) || typeof r.data !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(r.data) || !CANAIS.includes(r.canal) || typeof r.uf !== 'string' || !/^[A-Z]{2}$/.test(r.uf)) return [];
+  return [{ id: r.id, texto: redact(str(r.texto, 1600)).text, data: r.data, canal: r.canal, uf: r.uf, origem: 'Não informada', tipo_origem: 'Não informada', municipio: 'Não informado', dificuldade: 'Não informada', sug, conf: num(r.conf, 0), amb: !!r.amb, just: str(r.just, 600), nova: true }];
 }
 
 // Qualquer visitante grava aqui: remonta os dados só com campos e valores conhecidos e descarta o resto.
@@ -60,7 +46,7 @@ export function sanitize(dados) {
     ov: Object.fromEntries(Object.entries(ov).filter(([id, o]) => /^\d{1,6}$/.test(id) && isObj(o)).map(([id, o]) => [id, ajuste(o)])),
     log: log.filter(isObj).slice(0, MAX_LOG).map(l => ({ id: inteiro(l.id), t: str(l.t, 40), a: str(l.a, 400) })),
     cfg: { th: num(cfg.th, 70), ap: num(cfg.ap, 70) },
-    extra: extra.slice(0, MAX_EXTRA).flatMap(novaManifestacao),
+    extra: extra.slice(-MAX_EXTRA).flatMap(novaManifestacao),
   };
   if (Buffer.byteLength(JSON.stringify(out)) > MAX_BYTES) throw fail('Dados grandes demais. Use "Restaurar base inicial".', 413);
   return out;
@@ -102,8 +88,8 @@ export function database(env = process.env, fetcher = fetch) {
 }
 
 export default async function handler(req, res) {
-  const origin = req.headers.origin;
-  if (origin && new URL(origin).host !== req.headers.host) return send(res, 403, { message: 'Origem não permitida.' });
+  if (!origemOk(req)) return send(res, 403, { message: 'Origem não permitida.' });
+  if ((req.method === 'GET' ? leituras : gravacoes)(req)) return send(res, 429, { message: 'Muitos acessos seguidos. Aguarde um minuto.' });
   try {
     const db = database();
     if (req.method === 'GET') {
@@ -111,8 +97,6 @@ export default async function handler(req, res) {
       return send(res, 200, { dados: row?.dados ? sanitize(row.dados) : null, atualizado_em: row?.atualizado_em || null });
     }
     if (req.method === 'PUT') {
-      const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'local';
-      if (limited(ip)) return send(res, 429, { message: 'Muitas gravações seguidas. Aguarde um minuto.' });
       return send(res, 200, await db.save(sanitize(req.body?.dados)));
     }
     return send(res, 405, { message: 'Use GET ou PUT.' });
