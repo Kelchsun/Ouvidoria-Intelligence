@@ -13,13 +13,16 @@ delete process.env.GEMINI_MODEL;
 
 // Serviços externos simulados.
 const banco = bancoFalso();
-let geminiFora = false;
+let geminiFora = false, geminiMs = 0, juntas = 0, maximo = 0;
 const enviados = [];
 globalThis.fetch = async (url, opt = {}) => {
   url = String(url);
   if (url.startsWith('https://banco.teste/rest/v1/ouv_estado')) return banco.fetch(url, opt);
   if (url.startsWith('https://generativelanguage.googleapis.com/')) {
     enviados.push(opt.body);
+    maximo = Math.max(maximo, ++juntas);
+    await new Promise(ok => setTimeout(ok, geminiMs));
+    juntas--;
     if (geminiFora) return Response.json({}, { status: 429 });
     const sugestao = { produto: 'RE', natureza: 'Apólice', motivo: 'Documento ou dados desatualizados', confianca: 55, ambiguo: true, justificativa: 'O texto cita endereço errado na apólice.', evidencias: ['endereço errado'], alternativa: 'Pode ser falha do aplicativo.' };
     return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(sugestao) }] } }] });
@@ -174,6 +177,18 @@ else {
       await page.waitForFunction(() => !mudancas());
       assert.equal(banco.linha.dados.ov[104].status, 'Validada');
       await menu('Classificação Inteligente');
+    });
+    await passo('lote classifica 4 por vez e respeita a validação feita no meio', async () => {
+      geminiMs = 300; maximo = 0;
+      const antes = enviados.length;
+      await page.locator('[data-a="aib"]').click();
+      const id = await page.evaluate(() => { const i = [...ui.busy][0]; setStatus(i, 'Validada', 'Classificação validada'); return i; });
+      await page.waitForFunction(() => !ui.batch && !mudancas() && !BANCO.enviando);
+      geminiMs = 0;
+      assert.equal(enviados.length - antes, 8);
+      assert.equal(maximo, 4);
+      assert.equal(banco.linha.dados.ov[id].status, 'Validada');
+      assert.match(await page.evaluate(() => st.log[0].a), /7 de 8/);
     });
     await passo('cota esgotada do Gemini mostra aviso e não valida nada', async () => {
       geminiFora = true;
