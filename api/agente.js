@@ -1,33 +1,22 @@
-// Agentes de IA do portfólio (página em portfolioaibuilder.vercel.app/agentes).
+// Agentes de IA do portfólio (página em portfolio-kelvin-rho.vercel.app).
 // O Gemini escolhe as ferramentas, o código executa e confere.
 // A chave do Gemini fica só aqui, no servidor (variável GEMINI_API_KEY na Vercel).
 import { AGENTES, FINAL, hojeISO, previa } from './_agentes.js';
+import { redact } from './classify.js';
+import { send, fail, origemOk, limite } from './_http.js';
 
 const MAX_PASSOS = 8;
-const hits = new Map();
-function limited(ip) {
-  const now = Date.now(), win = hits.get(ip)?.filter(t => now - t < 60_000) || [];
-  win.push(now); hits.set(ip, win);
-  if (hits.size > 5000) hits.clear();
-  return win.length > 10;
-}
-const send = (res, status, body) => {
-  res.statusCode = status;
-  res.setHeader('content-type', 'application/json; charset=utf-8');
-  res.setHeader('cache-control', 'no-store');
-  res.end(JSON.stringify(body));
-};
-const fail = (message, status) => Object.assign(new Error(message), { status });
+const limited = limite(10);
 
 export async function rodarAgente({ agente, pergunta = '', env = process.env, fetcher = fetch, agora = new Date() }) {
   const A = AGENTES[agente];
-  if (!A) throw fail('Agente desconhecido.', 400);
+  if (!Object.hasOwn(AGENTES, agente)) throw fail('Agente desconhecido.', 400);
   const key = env.GEMINI_API_KEY;
   if (!key) throw fail('Configure GEMINI_API_KEY na Vercel para ligar os agentes.', 503);
   const model = env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
   if (!/^[a-zA-Z0-9.-]{1,100}$/.test(model)) throw fail('GEMINI_MODEL inválido.', 503);
   const hoje = hojeISO(agora);
-  const contents = [{ role: 'user', parts: [{ text: A.tarefa(pergunta, hoje) + (agente === 'vendas' ? `\n(Hoje é ${hoje}.)` : '') }] }];
+  const contents = [{ role: 'user', parts: [{ text: A.tarefa(redact(pergunta).text, hoje) + (agente === 'vendas' ? `\n(Hoje é ${hoje}.)` : '') }] }];
   const passos = [], t0 = Date.now();
   let tokens = 0;
 
@@ -82,11 +71,8 @@ export default async function handler(req, res) {
   }
   if (req.method !== 'POST') return send(res, 405, { message: 'Use GET ou POST.' });
   // A página dos agentes fica no portfólio, que encaminha /api/agente para cá (onde está a chave do Gemini).
-  const origin = req.headers.origin;
-  const PERMITIDOS = ['portfolioaibuilder.vercel.app', req.headers.host];
-  if (origin && !PERMITIDOS.includes(new URL(origin).host)) return send(res, 403, { message: 'Origem não permitida.' });
-  const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'local';
-  if (limited(ip)) return send(res, 429, { message: 'Muitas execuções seguidas. Aguarde um minuto.' });
+  if (!origemOk(req, 'portfolio-kelvin-rho.vercel.app')) return send(res, 403, { message: 'Origem não permitida.' });
+  if (limited(req)) return send(res, 429, { message: 'Muitas execuções seguidas. Aguarde um minuto.' });
   const agente = String(req.body?.agente || '');
   const pergunta = typeof req.body?.pergunta === 'string' ? req.body.pergunta.trim().slice(0, 300) : '';
   if ((agente === 'vendas' || agente === 'layout') && pergunta.length < 5) return send(res, 422, { message: agente === 'vendas' ? 'Escreva uma pergunta sobre as vendas.' : 'Descreva o negócio do site.' });

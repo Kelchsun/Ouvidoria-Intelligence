@@ -1,4 +1,4 @@
-// Dados fictícios e ferramentas dos três agentes.
+// Dados fictícios e ferramentas dos quatro agentes.
 // Regra de ouro: conta e regra ficam no código; o modelo decide a ordem e explica.
 
 const DIA = 86_400_000;
@@ -243,7 +243,7 @@ export function avaliarProposta(p) {
   const problemas = [];
   const secs = Array.isArray(p?.secoes) ? p.secoes : [];
   if (secs.length < 4 || secs.length > 8) problemas.push('Use de 4 a 8 seções.');
-  for (const s of secs) if (!SECOES[s?.tipo]) problemas.push(`Seção desconhecida: ${s?.tipo}`);
+  for (const s of secs) if (!Object.hasOwn(SECOES, s?.tipo)) problemas.push(`Seção desconhecida: ${s?.tipo}`);
   if (secs[0]?.tipo !== 'hero') problemas.push('A primeira seção deve ser hero.');
   const c = p?.paleta || {};
   for (const k of ['fundo', 'texto', 'destaque', 'texto_no_destaque']) if (!hex(c[k])) problemas.push(`Cor ${k} inválida (use #RRGGBB).`);
