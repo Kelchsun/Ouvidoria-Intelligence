@@ -24,6 +24,7 @@ Demonstração pública, sem login, com dados fictícios. Este arquivo diz o que
 - A conferência de origem barra outros sites no navegador, não um programa que chama a API direto.
 - O limite por IP fica na memória de cada instância e pode reiniciar. O teto final é a cota do Gemini.
 - `redact` usa padrões: não pega nome, endereço nem número de apólice.
+- `redact` cobre o texto da manifestação. Quem chama a API direto ainda consegue gravar CPF ou telefone em histórico e justificativa.
 
 ## Quando revisar
 

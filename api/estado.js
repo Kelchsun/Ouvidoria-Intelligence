@@ -9,6 +9,8 @@ const ID = 'demo';
 const MAX_BYTES = 900_000;
 const MAX_LOG = 1000;
 const MAX_EXTRA = 300;
+const MAX_HIST = 100;
+const MAX_ID = 999_999;
 const BASE = 150; // ids da base fixa, que fica no index.html
 const STATUS = ['Aguardando revisão', 'Classificada', 'Validada', 'Em análise'];
 const CANAIS = ['Proconsumidor', 'Canais Internos', 'Bacen', 'Consumidor.gov'];
@@ -17,7 +19,8 @@ const leituras = limite(90), gravacoes = limite(90);
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 const num = (v, d) => (Number.isFinite(+v) ? Math.max(0, Math.min(100, Math.round(+v))) : d);
-const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
+// O Postgres recusa em jsonb o caractere nulo e o emoji cortado ao meio, e a aba tentaria gravar para sempre.
+const str = (v, max) => (typeof v === 'string' ? v.slice(0, max).replaceAll('\0', '').toWellFormed() : '');
 const inteiro = v => (Number.isSafeInteger(v) && v >= 0 ? v : 0);
 const lista = v => (Array.isArray(v) ? v : []);
 const categorias = v => (isObj(v) && PRODUTOS.includes(v.produto) && NATUREZAS.includes(v.natureza) && MOTIVOS.includes(v.motivo)
@@ -28,13 +31,13 @@ function ajuste(o) {
   if (STATUS.includes(o.status)) out.status = o.status;
   if (val) out.val = val;
   if (ai) out.ai = { ...ai, conf: num(o.ai.conf, 0), amb: !!o.ai.amb, just: str(o.ai.just, 600), evid: lista(o.ai.evid).slice(0, 3).map(e => str(e, 160)), alt: str(o.ai.alt, 300), modelo: str(o.ai.modelo, 100), ms: inteiro(o.ai.ms), t: str(o.ai.t, 40) };
-  if (Array.isArray(o.hist)) out.hist = o.hist.filter(isObj).slice(-100).map(h => ({ t: str(h.t, 40), a: str(h.a, 400) }));
+  if (Array.isArray(o.hist)) out.hist = o.hist.filter(isObj).slice(-MAX_HIST).map(h => ({ t: str(h.t, 40), a: str(h.a, 400) }));
   return out;
 }
 
 function novaManifestacao(r) {
   const sug = categorias(isObj(r) && r.sug);
-  if (!sug || !(inteiro(r.id) > BASE) || typeof r.data !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(r.data) || !CANAIS.includes(r.canal) || typeof r.uf !== 'string' || !/^[A-Z]{2}$/.test(r.uf)) return [];
+  if (!sug || !(inteiro(r.id) > BASE && r.id <= MAX_ID) || typeof r.data !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(r.data) || !CANAIS.includes(r.canal) || typeof r.uf !== 'string' || !/^[A-Z]{2}$/.test(r.uf)) return [];
   return [{ id: r.id, texto: redact(str(r.texto, 1600)).text, data: r.data, canal: r.canal, uf: r.uf, origem: 'Não informada', tipo_origem: 'Não informada', municipio: 'Não informado', dificuldade: 'Não informada', sug, conf: num(r.conf, 0), amb: !!r.amb, just: str(r.just, 600), nova: true }];
 }
 
@@ -44,7 +47,7 @@ export function sanitize(dados) {
   const { ov = {}, log = [], cfg = {}, extra = [] } = dados;
   if (!isObj(ov) || !Array.isArray(log) || !isObj(cfg) || !Array.isArray(extra)) throw fail('Formato inválido.', 400);
   const out = {
-    ov: Object.fromEntries(Object.entries(ov).filter(([id, o]) => /^\d{1,6}$/.test(id) && isObj(o)).map(([id, o]) => [id, ajuste(o)])),
+    ov: Object.fromEntries(Object.entries(ov).filter(([id, o]) => /^[1-9]\d{0,5}$/.test(id) && isObj(o)).map(([id, o]) => [id, ajuste(o)])),
     log: log.filter(isObj).slice(0, MAX_LOG).map(l => ({ id: inteiro(l.id), t: str(l.t, 40), a: str(l.a, 400) })),
     cfg: { th: num(cfg.th, 70), ap: num(cfg.ap, 70) },
     extra: extra.slice(-MAX_EXTRA).flatMap(novaManifestacao),
@@ -58,24 +61,31 @@ const TENTATIVAS = 20;
 const texto = v => JSON.stringify(v);
 
 // O histórico mostra o que cada lado viu. Decisão de pessoa que a aba não viu vale mais que resposta da IA.
-function juntarCaso(atual, novo) {
-  const vistos = (novo.hist || []).map(texto), gravados = (atual?.hist || []).map(texto);
+function juntarCaso(atual, novo, id) {
+  const vistos = (novo.hist || []).map(texto);
+  let gravados = (atual?.hist || []).map(texto);
+  // Nenhuma ação em comum num caso criado aqui: depois de restaurar, o número passou a ser de outro caso.
+  if (id > BASE && gravados.length && !gravados.some(h => vistos.includes(h))) return atual;
+  // Histórico cheio perde as ações mais antigas: elas não contam como "não vistas".
+  if (vistos.length >= MAX_HIST) gravados = gravados.slice(Math.max(0, gravados.lastIndexOf(vistos[0])));
   const ineditos = (novo.hist || []).filter(h => !gravados.includes(texto(h)));
   if (gravados.every(h => vistos.includes(h))) return novo;
   if (!ineditos.length || (atual.status && !novo.status)) return atual;
-  return { ...novo, hist: [...atual.hist, ...ineditos] };
+  return { ...atual, ...novo, hist: [...atual.hist, ...ineditos] };
 }
 
 // Recebe os dois lados já limpos por sanitize. "trocas" diz que número novo ganhou um caso criado em duas abas ao mesmo tempo.
 export function juntar(atual, m) {
   const conteudo = r => texto({ ...r, id: 0 }), trocas = {}, extra = [...atual.extra];
-  let ultimo = Math.max(BASE, ...atual.extra.map(r => r.id), ...m.extra.map(r => r.id));
+  const salvos = new Map(atual.extra.map(r => [conteudo(r), r.id])), maior = Math.max(BASE, ...atual.extra.map(r => r.id));
+  const teto = maior + m.extra.length; // número muito à frente esgotaria a numeração
+  let ultimo = Math.max(maior, ...m.extra.map(r => r.id).filter(id => id <= teto));
   for (const n of m.extra) {
-    const dono = atual.extra.find(r => r.id === n.id);
-    if (!dono) { extra.push(n); continue; }
-    if (conteudo(dono) === conteudo(n)) continue;
-    const jaGravado = atual.extra.find(r => conteudo(r) === conteudo(n)); // repetição de um envio cuja resposta se perdeu
-    trocas[n.id] = jaGravado?.id ?? ++ultimo;
+    const dono = extra.find(r => r.id === n.id);
+    if (!dono && n.id <= teto) { extra.push(n); continue; }
+    if (dono && conteudo(dono) === conteudo(n)) continue;
+    const jaGravado = salvos.get(conteudo(n)); // repetição de um envio cuja resposta se perdeu
+    trocas[n.id] = jaGravado ?? ++ultimo;
     if (!jaGravado) extra.push({ ...n, id: ultimo });
   }
   extra.splice(0, extra.length - MAX_EXTRA);
@@ -84,7 +94,7 @@ export function juntar(atual, m) {
   let conflito = Object.keys(trocas).length > 0;
   for (const [de, novo] of Object.entries(m.ov)) {
     const id = trocas[de] ?? de;
-    ov[id] = juntarCaso(ov[id], novo);
+    ov[id] = juntarCaso(ov[id], novo, +id);
     if (!existe(id) || texto(ov[id]) !== texto(novo)) conflito = true;
   }
   const gravadas = new Set(atual.log.map(texto));

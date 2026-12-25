@@ -59,6 +59,7 @@ test('resposta da IA não apaga decisão de pessoa feita em outra aba, mas vale 
   const r = await put(ia(h('Gemini')));
   assert.equal(banco.linha.dados.ov[5].status, 'Validada');
   assert.equal(r.dados.ov[5].status, 'Validada'); // a aba recebe o que ficou salvo
+  assert.equal(banco.linha.dados.ov[5].ai, undefined);
   assert.equal((await put(ia(h('Validada', 'Gemini')))).dados, undefined);
   assert.equal(banco.linha.dados.ov[5].status, undefined);
 });
@@ -105,4 +106,46 @@ test('mudanças passam pela mesma limpeza: texto sem telefone, valores fora da l
   await put({ mudancas: { extra: [caso(151, 'Ligue (21) 98765-4321')], ov: { 1: { status: '<img>', hist: h('x') } }, lixo: 1 } });
   const s = JSON.stringify(banco.linha.dados);
   assert.ok(!s.includes('98765') && !s.includes('<img') && !s.includes('lixo'));
+});
+
+test('número reaproveitado depois de restaurar: aba velha não valida o caso de outra pessoa', async t => {
+  const { banco, put } = preparar(t, linha({ extra: [caso(151, 'Caso novo')], ov: { 151: { hist: h('Criado novo') } } }));
+  const r = await put({ mudancas: { ov: { 151: { status: 'Validada', val: CAT, hist: h('Criado velho', 'Validada') } } } });
+  assert.deepEqual(banco.linha.dados.ov[151], { hist: h('Criado novo').map(x => ({ a: x.a, t: x.t })) });
+  assert.ok(r.dados);
+});
+
+test('caso com histórico cheio ainda aceita a mudança e não acusa conflito', async t => {
+  const cheio = h(...Array.from({ length: 100 }, (_, i) => 'Ação ' + i));
+  const { banco, put } = preparar(t, linha({ ov: { 5: { status: 'Validada', val: CAT, hist: cheio } } }));
+  const r = await put({ mudancas: { ov: { 5: { ai: { ...CAT, conf: 90 }, hist: [...cheio, ...h('Gemini')] } } } });
+  assert.equal(r.dados, undefined);
+  assert.equal(banco.linha.dados.ov[5].ai.conf, 90);
+  assert.equal(banco.linha.dados.ov[5].status, undefined);
+  await put({ mudancas: { ov: { 5: { status: 'Validada', val: CAT, hist: [...cheio, ...h('Outra pessoa')] } } } });
+  const depois = await put({ mudancas: { ov: { 5: { ai: { ...CAT, conf: 10 }, hist: [...cheio, ...h('Gemini 2')] } } } });
+  assert.equal(depois.dados.ov[5].status, 'Validada', 'a IA apagou uma decisão que a aba não viu');
+});
+
+test('validar sem ter visto a resposta da IA não apaga a resposta', async t => {
+  const { banco, put } = preparar(t, linha({ ov: { 5: { ai: { ...CAT, conf: 55 }, hist: h('Gemini') } } }));
+  await put({ mudancas: validado(5) });
+  assert.equal(banco.linha.dados.ov[5].status, 'Validada');
+  assert.equal(banco.linha.dados.ov[5].ai.conf, 55);
+});
+
+test('números enormes ou repetidos não impedem os próximos casos de serem salvos', async t => {
+  const { banco, put } = preparar(t, linha({}));
+  await put({ mudancas: { extra: [caso(Number.MAX_SAFE_INTEGER, 'a'), caso(999_999, 'b'), caso(151, 'c'), caso(151, 'd')], ov: { '001': { status: 'Validada' } } } });
+  const { extra, ov } = banco.linha.dados;
+  assert.deepEqual(extra.map(r => [r.id, r.texto]), [[152, 'b'], [151, 'c'], [153, 'd']]);
+  assert.deepEqual(ov, {});
+});
+
+test('texto que o Postgres recusaria (nulo, emoji cortado) é corrigido antes de gravar', async t => {
+  const { banco, put } = preparar(t, linha({}));
+  await put({ mudancas: { ov: { 5: { ai: { ...CAT, just: 'a'.repeat(599) + '😀' }, hist: h('x\0y') } } } });
+  const o = banco.linha.dados.ov[5];
+  assert.ok(o.ai.just.isWellFormed());
+  assert.equal(o.hist[0].a, 'xy');
 });

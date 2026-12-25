@@ -230,6 +230,21 @@ else {
       const { ov, log, extra } = banco.linha.dados;
       assert.deepEqual([ov, log, extra], [{}, [], []]);
     });
+    await passo('restaurar durante uma gravação recusada também limpa o banco', async () => {
+      await page.evaluate(() => setStatus(105, 'Validada', 'Classificação validada'));
+      await page.waitForFunction(() => !mudancas() && !BANCO.enviando);
+      let recusar;
+      const espera = new Promise(ok => { recusar = ok; });
+      await page.route('**/api/estado', async r => { await espera; await r.fulfill({ status: 413, json: { message: 'Dados grandes demais.' } }); }, { times: 1 });
+      await page.evaluate(() => setStatus(106, 'Validada', 'Classificação validada'));
+      await page.waitForFunction(() => BANCO.enviando);
+      await menu('Configurações');
+      page.once('dialog', d => d.accept());
+      await page.locator('[data-a="rst"]').click();
+      recusar();
+      await page.waitForFunction(() => !BANCO.zerar && !BANCO.enviando);
+      assert.deepEqual(banco.linha.dados.ov, {});
+    });
     await passo('celular (390 px) sem rolagem lateral', async () => {
       await page.setViewportSize({ width: 390, height: 844 });
       await page.reload();
