@@ -19,7 +19,7 @@ Antes de mudar, leia o que se aplica: `docs/PRODUCT.md`, `docs/DESIGN.md`, `docs
 
 ## Como trabalhar aqui
 
-- Responda em português do Brasil, curto, com o resultado primeiro.
+- Responda no idioma do pedido (em geral, português do Brasil), curto, com o resultado primeiro.
 - Trabalhe em branch. Nada está no ar antes do merge na `main`: diga isso e termine com o link e a única ação que falta ao dono.
 - Publicar, apagar e gravar em produção só com OK explícito. Se a permissão for negada, não tente de novo nem contorne: diga o clique exato que resolve.
 - Pedido de revisão vale para todas as telas, em 390 e 1440 px, olhando as capturas. Liste o que conferiu e corrija o que achar além do item citado.

@@ -66,6 +66,13 @@ else {
       await menu('Configurações');
       await page.locator('#dbst', { hasText: 'Conectado' }).waitFor();
     });
+    await passo('painel abre mesmo com o servidor de fontes travado', async () => {
+      const p = await navegador.newPage();
+      await p.route(u => u.origin !== site, () => {}); // nunca responde
+      p.goto(site).catch(() => {});
+      await p.locator('#main .c').first().waitFor({ timeout: 4000 });
+      await p.close();
+    });
     await passo('todas as páginas do menu abrem', async () => {
       const botoes = page.locator('#nav button');
       for (let i = 0; i < await botoes.count(); i++) {
