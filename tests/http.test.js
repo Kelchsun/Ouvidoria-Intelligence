@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import classify from '../api/classify.js';
 import estado, { sanitize } from '../api/estado.js';
 import agente from '../api/agente.js';
+import { bancoFalso } from './banco-falso.js';
 
 const CAT = { produto: 'Auto', natureza: 'Sinistro', motivo: 'Indenização divergente' };
 const NOVA = { id: 151, texto: 'Caso fictício', data: '2026-11-10', canal: 'Bacen', uf: 'RJ', sug: CAT };
@@ -49,10 +50,11 @@ test('CPF, e-mail e telefone não saem do servidor', async t => {
 });
 
 test('gravação passa pela limpeza e recusa listas no lugar de texto', async t => {
-  let salvo;
-  t.mock.method(globalThis, 'fetch', async (url, opt) => { salvo = JSON.parse(opt.body)[0].dados; return new Response(null, { status: 204 }); });
+  const banco = bancoFalso();
+  t.mock.method(globalThis, 'fetch', banco.fetch);
   const r = await chamar(estado, 'PUT', { dados: { lixo: 1, extra: [NOVA, { ...NOVA, uf: ['RJ'] }, { ...NOVA, data: ['2026-11-10'] }] } });
   assert.equal(r.statusCode, 200);
+  const salvo = banco.linha.dados;
   assert.equal(salvo.extra.length, 1);
   assert.equal(salvo.lixo, undefined);
 });

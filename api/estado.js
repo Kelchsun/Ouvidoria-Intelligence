@@ -1,6 +1,7 @@
 // Persistência da demonstração no Supabase (Postgres).
 // O navegador nunca fala com o banco: só esta função, com a chave secreta guardada na Vercel.
 // Guarda validações, edições, histórico, parâmetros e manifestações novas numa linha da tabela ouv_estado.
+// O painel envia só o que mudou; aqui as mudanças se juntam ao que outras abas já gravaram.
 import { PRODUTOS, NATUREZAS, MOTIVOS, redact } from './classify.js';
 import { send, fail, origemOk, limite } from './_http.js';
 
@@ -52,6 +53,45 @@ export function sanitize(dados) {
   return out;
 }
 
+const VAZIO = '{"ov":{},"log":[],"cfg":{"th":70,"ap":70},"extra":[]}'; // o que a versão antiga do painel envia ao restaurar
+const TENTATIVAS = 20;
+const texto = v => JSON.stringify(v);
+
+// O histórico mostra o que cada lado viu. Decisão de pessoa que a aba não viu vale mais que resposta da IA.
+function juntarCaso(atual, novo) {
+  const vistos = (novo.hist || []).map(texto), gravados = (atual?.hist || []).map(texto);
+  const ineditos = (novo.hist || []).filter(h => !gravados.includes(texto(h)));
+  if (gravados.every(h => vistos.includes(h))) return novo;
+  if (!ineditos.length || (atual.status && !novo.status)) return atual;
+  return { ...novo, hist: [...atual.hist, ...ineditos] };
+}
+
+// Recebe os dois lados já limpos por sanitize. "trocas" diz que número novo ganhou um caso criado em duas abas ao mesmo tempo.
+export function juntar(atual, m) {
+  const conteudo = r => texto({ ...r, id: 0 }), trocas = {}, extra = [...atual.extra];
+  let ultimo = Math.max(BASE, ...atual.extra.map(r => r.id), ...m.extra.map(r => r.id));
+  for (const n of m.extra) {
+    const dono = atual.extra.find(r => r.id === n.id);
+    if (!dono) { extra.push(n); continue; }
+    if (conteudo(dono) === conteudo(n)) continue;
+    const jaGravado = atual.extra.find(r => conteudo(r) === conteudo(n)); // repetição de um envio cuja resposta se perdeu
+    trocas[n.id] = jaGravado?.id ?? ++ultimo;
+    if (!jaGravado) extra.push({ ...n, id: ultimo });
+  }
+  extra.splice(0, extra.length - MAX_EXTRA);
+  const existe = id => +id >= 1 && (+id <= BASE || extra.some(r => r.id === +id));
+  const ov = { ...atual.ov };
+  let conflito = Object.keys(trocas).length > 0;
+  for (const [de, novo] of Object.entries(m.ov)) {
+    const id = trocas[de] ?? de;
+    ov[id] = juntarCaso(ov[id], novo);
+    if (!existe(id) || texto(ov[id]) !== texto(novo)) conflito = true;
+  }
+  const gravadas = new Set(atual.log.map(texto));
+  const log = m.log.map(l => ({ ...l, id: trocas[l.id] ?? l.id })).filter(l => !gravadas.has(texto(l)));
+  return { conflito, trocas, dados: { ov: Object.fromEntries(Object.entries(ov).filter(([id]) => existe(id))), log: [...log, ...atual.log], cfg: m.cfg || atual.cfg, extra } };
+}
+
 export function database(env = process.env, fetcher = fetch) {
   const base = env.SUPABASE_URL?.replace(/\/$/, '');
   const key = env.SUPABASE_SECRET_KEY;
@@ -75,6 +115,20 @@ export function database(env = process.env, fetcher = fetch) {
       const rows = await request(`ouv_estado?id=eq.${ID}&select=dados,atualizado_em`);
       return rows?.[0] || null;
     },
+    // Só grava se ninguém gravou desde a leitura; se gravou, lê e junta de novo.
+    async merge(m) {
+      for (let i = 0; i < TENTATIVAS; i++) {
+        const row = await this.load(), r = juntar(sanitize(row?.dados || {}), m), dados = sanitize(r.dados);
+        // Sempre maior que o anterior, mesmo com relógios diferentes entre instâncias: é a versão da linha.
+        const atualizado_em = new Date(Math.max(Date.now(), (Date.parse(row?.atualizado_em) || 0) + 1)).toISOString();
+        const gravou = row
+          ? await request(`ouv_estado?id=eq.${ID}&atualizado_em=eq.${encodeURIComponent(row.atualizado_em)}&select=id`, { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: texto({ dados, atualizado_em }) })
+          : await request('ouv_estado?on_conflict=id&select=id', { method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=representation' }, body: texto([{ id: ID, dados, atualizado_em }]) });
+        if (gravou?.length) return { atualizado_em, ...(r.conflito && { dados, trocas: r.trocas }) };
+        await new Promise(ok => setTimeout(ok, Math.random() * 100));
+      }
+      throw fail('Muitas gravações ao mesmo tempo. Tente novamente.', 503);
+    },
     async save(dados) {
       const atualizado_em = new Date().toISOString();
       await request('ouv_estado?on_conflict=id', {
@@ -97,7 +151,11 @@ export default async function handler(req, res) {
       return send(res, 200, { dados: row?.dados ? sanitize(row.dados) : null, atualizado_em: row?.atualizado_em || null });
     }
     if (req.method === 'PUT') {
-      return send(res, 200, await db.save(sanitize(req.body?.dados)));
+      const { mudancas, dados, restaurar } = req.body || {};
+      if (restaurar === true || texto(dados) === VAZIO) return send(res, 200, await db.save(sanitize({})));
+      // "dados" vem de aba aberta antes da atualização: traz tudo, então os parâmetros podem estar velhos e ficam de fora.
+      const m = sanitize(mudancas ?? dados);
+      return send(res, 200, await db.merge({ ...m, cfg: isObj(mudancas?.cfg) ? m.cfg : null }));
     }
     return send(res, 405, { message: 'Use GET ou PUT.' });
   } catch (e) {

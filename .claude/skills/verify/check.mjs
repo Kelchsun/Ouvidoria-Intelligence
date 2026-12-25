@@ -5,21 +5,19 @@ import { mkdtemp, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { bancoFalso } from '../../../tests/banco-falso.js';
 
 const RAIZ = new URL('../../../', import.meta.url);
 Object.assign(process.env, { GEMINI_API_KEY: 'teste', SUPABASE_URL: 'https://banco.teste', SUPABASE_SECRET_KEY: 'sb_secret_teste' });
 delete process.env.GEMINI_MODEL;
 
 // Serviços externos simulados.
-let linha = null, geminiFora = false;
+const banco = bancoFalso();
+let geminiFora = false;
 const enviados = [];
 globalThis.fetch = async (url, opt = {}) => {
   url = String(url);
-  if (url.startsWith('https://banco.teste/rest/v1/ouv_estado')) {
-    if (opt.method !== 'POST') return Response.json(linha ? [linha] : []);
-    [linha] = JSON.parse(opt.body);
-    return new Response(null, { status: 204 });
-  }
+  if (url.startsWith('https://banco.teste/rest/v1/ouv_estado')) return banco.fetch(url, opt);
   if (url.startsWith('https://generativelanguage.googleapis.com/')) {
     enviados.push(opt.body);
     if (geminiFora) return Response.json({}, { status: 429 });
@@ -96,7 +94,7 @@ else {
     await passo('validação humana fica salva depois de recarregar', async () => {
       await page.locator('.rvw [data-a="val"]').click();
       await page.waitForResponse(r => r.url().endsWith('/api/estado') && r.request().method() === 'PUT' && r.ok());
-      assert.ok(!JSON.stringify(linha).includes('ana@exemplo.com'), 'e-mail gravado no banco');
+      assert.ok(!JSON.stringify(banco.linha).includes('ana@exemplo.com'), 'e-mail gravado no banco');
       await page.reload();
       await menu('Classificação Inteligente');
       await page.locator('.tabs button', { hasText: 'Todas' }).click();
@@ -108,13 +106,13 @@ else {
       await page.route('**/api/estado', async r => { await espera; await r.continue(); });
       await page.reload();
       await menu('Classificação Inteligente');
-      const antes = JSON.stringify(linha);
+      const antes = JSON.stringify(banco.linha);
       await page.locator('.rvw [data-a="val"]').click();
       await page.locator('#toast', { hasText: 'Carregando os dados salvos' }).waitFor();
       soltar();
       await page.waitForFunction(() => BANCO.on === true);
       await page.unroute('**/api/estado');
-      assert.equal(JSON.stringify(linha), antes);
+      assert.equal(JSON.stringify(banco.linha), antes);
     });
     await passo('editar um caso não leva as categorias para outro', async () => {
       const abrir = i => page.locator('.qi').nth(i).click();
@@ -132,6 +130,50 @@ else {
         return r.id;
       });
       assert.equal(await page.evaluate(i => st.ov[i].status, id), 'Validada');
+    });
+    await passo('duas abas ao mesmo tempo: nada se perde e a decisão humana vale mais que a IA', async () => {
+      const abas = [await navegador.newPage(), await navegador.newPage()];
+      for (const p of abas) {
+        p.on('pageerror', e => erros.push(e.message));
+        await p.route(u => u.origin !== site, r => r.abort());
+        await p.goto(site);
+        await p.waitForFunction(() => BANCO.on);
+      }
+      const [a, b] = abas, antes = banco.linha.dados.extra.length;
+      const validar = (p, id) => p.evaluate(i => setStatus(i, 'Validada', 'Classificação validada'), id);
+      const salvo = p => p.waitForFunction(() => !mudancas() && !BANCO.enviando);
+      await Promise.all([validar(a, 101), validar(b, 102)]);
+      await Promise.all(abas.map(salvo));
+      for (const id of [101, 102]) assert.equal(banco.linha.dados.ov[id]?.status, 'Validada', `caso ${id} se perdeu`);
+      await Promise.all(abas.map(async (p, i) => {
+        await p.evaluate(() => { go('classif'); ui.dr = { t: 'new' }; render(); });
+        await p.fill('#nt', `Caso fictício criado pela aba ${i + 1} no mesmo instante.`);
+        await p.locator('[data-a="newsub"]').click();
+        await p.locator('.quote', { hasText: `aba ${i + 1}` }).waitFor();
+      }));
+      await Promise.all(abas.map(salvo));
+      // A IA responde em uma aba sem saber que a outra já validou o mesmo caso.
+      await validar(b, 103);
+      await salvo(b);
+      await a.evaluate(() => aiOne(103, true));
+      await a.waitForFunction(() => st.ov[103].status === 'Validada');
+      const d = banco.linha.dados, novos = d.extra.slice(antes);
+      for (const id of [101, 102, 103]) assert.equal(d.ov[id]?.status, 'Validada', `caso ${id} se perdeu`);
+      assert.equal(new Set(novos.map(r => r.id)).size, 2, 'um caso novo se perdeu');
+      for (const [i, p] of abas.entries()) assert.match(await p.locator('.quote').innerText(), new RegExp(`aba ${i + 1}`), 'a aba passou a mostrar o caso da outra');
+      for (const p of abas) await p.close();
+    });
+    await passo('conexão que cai ao salvar é tentada de novo, sem outro clique', async () => {
+      await page.reload();
+      await page.waitForFunction(() => BANCO.on);
+      await page.route('**/api/estado', r => r.abort(), { times: 1 });
+      await page.evaluate(() => setStatus(104, 'Validada', 'Classificação validada'));
+      await page.locator('#toast', { hasText: 'vai tentar de novo' }).waitFor();
+      assert.equal(banco.linha.dados.ov[104], undefined);
+      await page.evaluate(() => dispatchEvent(new Event('online')));
+      await page.waitForFunction(() => !mudancas());
+      assert.equal(banco.linha.dados.ov[104].status, 'Validada');
+      await menu('Classificação Inteligente');
     });
     await passo('cota esgotada do Gemini mostra aviso e não valida nada', async () => {
       geminiFora = true;
@@ -162,6 +204,16 @@ else {
       assert.equal(await page.locator('img[src="x"]').count(), 0, 'HTML do banco virou elemento');
       assert.equal(await page.evaluate(() => window.invadido), undefined, 'script do banco executou');
       await page.unroute('**/api/estado');
+    });
+    await passo('restaurar a base inicial limpa o banco', async () => {
+      await page.reload();
+      await menu('Configurações');
+      await page.waitForFunction(() => BANCO.on);
+      page.once('dialog', d => d.accept());
+      await page.locator('[data-a="rst"]').click();
+      await page.waitForFunction(() => !BANCO.zerar && !BANCO.enviando);
+      const { ov, log, extra } = banco.linha.dados;
+      assert.deepEqual([ov, log, extra], [{}, [], []]);
     });
     await passo('celular (390 px) sem rolagem lateral', async () => {
       await page.setViewportSize({ width: 390, height: 844 });
